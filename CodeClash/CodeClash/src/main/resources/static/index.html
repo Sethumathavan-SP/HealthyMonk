@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>CodeClash Tester</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; }
+        .container { max-width: 600px; margin: auto; border: 1px solid #ccc; padding: 20px; border-radius: 8px; }
+        input, button { padding: 10px; margin-top: 10px; width: 100%; box-sizing: border-box; }
+        #log { margin-top: 20px; border: 1px solid #eee; padding: 10px; height: 200px; overflow-y: scroll; background-color: #f9f9f9; }
+        .success { color: green; }
+        .error { color: red; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>CodeClash WebSocket Tester</h2>
+    <div id="status" class="error">WebSocket: Disconnected</div>
+
+    <input type="text" id="userName" placeholder="Username" value="TestUser1">
+
+    <button id="connectButton" onclick="connect()">Connect WS</button>
+    <button id="sendButton" onclick="sendPairRequest()" disabled>Find Match</button>
+    <button id="submitButton" onclick="submitData()" disabled>Submit</button>
+    <button id="disconnectButton" onclick="disconnect()" disabled>Disconnect WS</button>
+
+    <h3>Logs:</h3>
+    <div id="log"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sockjs-client/1.6.1/sockjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+<script>
+    let stompClient = null;
+    let subscription = null;
+    const logContainer = document.getElementById('log');
+    let currentQuestion = null; // store received question
+
+    function appendLog(message, className='') {
+        const p = document.createElement('p');
+        p.className = className;
+        p.innerHTML = `[${new Date().toLocaleTimeString()}] ${message}`;
+        logContainer.prepend(p);
+    }
+
+    function setConnected(connected) {
+        document.getElementById('status').textContent = connected ? 'WebSocket: Connected' : 'WebSocket: Disconnected';
+        document.getElementById('status').className = connected ? 'success' : 'error';
+        document.getElementById('connectButton').disabled = connected;
+        document.getElementById('disconnectButton').disabled = !connected;
+        document.getElementById('sendButton').disabled = !connected;
+        document.getElementById('submitButton').disabled = !connected;
+    }
+
+    function connect() {
+        const userName = document.getElementById('userName').value;
+        if (!userName) { appendLog("Enter a username.", 'error'); return; }
+
+        appendLog("Connecting to WebSocket...");
+        const socket = new SockJS(`/connect?username=${encodeURIComponent(userName)}`);
+        stompClient = Stomp.over(socket);
+
+        stompClient.connect({}, (frame) => {
+            setConnected(true);
+            appendLog(`Connected as ${userName}. Frame: ${frame.command}`, 'success');
+
+            // Subscribe to pairing responses
+            stompClient.subscribe('/user/queue/pair', (response) => {
+                const data = JSON.parse(response.body);
+                appendLog(`MATCH FOUND!, Username: ${data.userName}`, 'success');
+            });
+
+            // Subscribe to submit responses
+            stompClient.subscribe('/user/queue/submit-response', (response) => {
+                const data = JSON.parse(response.body);
+                appendLog(`SUBMIT RESPONSE: Status: ${data.status}` +
+                          (data.error ? ` | Error: ${data.error}` : '') +
+                          (data.failedTest ? ` | Expected: ${data.failedTest.expected}, Got: ${data.failedTest.output}` : ''),
+                          'success');
+            });
+
+            // Subscribe to received questions
+            stompClient.subscribe('/user/queue/question', (response) => {
+                const data = JSON.parse(response.body);
+                currentQuestion = data; // store current question
+                appendLog(`QUESTION RECEIVED: ID: ${data.id}, Title: ${data.title}, Description: ${data.description}`, 'success');
+            });
+
+        }, (error) => {
+            setConnected(false);
+            appendLog(`WS Error: ${error}`, 'error');
+        });
+    }
+
+    function disconnect() {
+        if (stompClient) {
+            if (subscription) { subscription.unsubscribe(); appendLog("Unsubscribed from /user/queue/pair."); }
+            stompClient.disconnect(() => { setConnected(false); appendLog("Disconnected from WS.", 'error'); });
+        }
+    }
+
+    function sendPairRequest() {
+        const userName = document.getElementById('userName').value;
+
+        const userDetail = {userName: userName };
+        appendLog(`Sending pairing request to /app/pair...`);
+        stompClient.send("/app/pair", {}, JSON.stringify(userDetail));
+    }
+
+    function submitData() {
+        const userName = document.getElementById('userName').value;
+
+        if (!currentQuestion) {
+            appendLog("No question received yet.", 'error');
+            return;
+        }
+
+        // Provide code and language
+        const code = `public class Main { public static void main(String[] args){ System.out.println(4+6); } }`;
+        const language = "java";
+        const version = "*";
+        const data = { userName, code, language, version, questionId: currentQuestion.id };
+        appendLog(`Submitting code for question: ${currentQuestion.title}`);
+        stompClient.send("/app/submit", {}, JSON.stringify(data));
+    }
+
+    setConnected(false);
+</script>
+
+</body>
+</html>
